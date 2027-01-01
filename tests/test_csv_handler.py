@@ -377,3 +377,24 @@ def test_a_column_under_an_empty_header_reads_back_through_mlcroissant(
     dataset = mlc.Dataset(str(tmp_path / "croissant.jsonld"))
     rows = list(dataset.records(record_set["@id"]))
     assert [row[index] for row in rows] == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("content", "columns"),
+    [
+        ("a;b;c\n1;2;3\n4;5;6\n", ["a", "b", "c"]),
+        ("a;b;c\n1;x,y;3\n4;5;6\n", ["a", "b", "c"]),
+        ('a;b;c\n1;"x;y";3\n4;5;6\n', ["a", "b", "c"]),
+        ("# source\n#id;b;c\n1;x,y;3\n4;5;6\n", ["#id", "b", "c"]),
+        ("a,b,c\n1,x;y,3\n4,5;6,7\n", ["a", "b", "c"]),
+        ('"a;b"\n"c;d"\n"e;f"\n', ["a;b"]),
+        ("a;b\none\ntwo\n", ["a;b"]),
+        ("a;b;b\n1;2;3\n4;5;6\n", ["a", "b", "b.1"]),
+    ],
+)
+def test_csv_semicolon_detection(tmp_path: Path, content: str, columns: list[str]):
+    path = tmp_path / "export.csv"
+    path.write_text(content, encoding="utf-8")
+    meta = CSVHandler().extract(make_source(path), count_rows=True)
+    assert meta["columns"] == columns
+    assert meta["num_rows"] == 2
