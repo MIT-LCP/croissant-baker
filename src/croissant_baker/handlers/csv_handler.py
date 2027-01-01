@@ -147,8 +147,8 @@ class CSVHandler(FileTypeHandler):
         # cells, say), so each override lands on one column, not all of them.
         given_names: list | None = None
         header_lines = 1
-        delimiter = self._delimiter()
-        skip_rows = self._preamble_rows(source)
+        delimiter = self._file_delimiter(source)
+        skip_rows = self._preamble_rows(source, delimiter)
 
         for _ in range(_MAX_TYPE_CONFLICT_RETRIES):
             opts = pa_csv.ConvertOptions(
@@ -244,14 +244,60 @@ class CSVHandler(FileTypeHandler):
     _MAX_PREAMBLE_ROWS = 100
 
     @classmethod
-    def _preamble_rows(cls, source: FileSource) -> int:
+    def _file_delimiter(cls, source: FileSource) -> str:
+        """Prefer commas unless a header and data agree on a semicolon layout."""
+        default = cls._delimiter()
+        if default != ",":
+            return default
+        try:
+            with source.open_text() as fh:
+                sample = fh.read(65537)
+        except (OSError, UnicodeDecodeError, EOFError):
+            return default
+        if ";" not in sample:
+            return default
+        # Do not use a partial record as evidence about the column count.
+        if len(sample) > 65536:
+            sample = sample.rpartition("\n")[0]
+        lines = sample.splitlines(keepends=True)
+        for first, line in enumerate(lines):
+            if line.strip() and not (
+                line.startswith(cls._COMMENT_PREFIX) and ";" not in line
+            ):
+                lines = lines[first:]
+                break
+        else:
+            return default
+        try:
+            rows = csv.reader(lines, delimiter=";", strict=True)
+            header = next(rows, [])
+            if len(header) < 2:
+                return default
+            # A regular comma header wins, even when fields contain semicolons.
+            if len(next(csv.reader(lines), [])) > 1:
+                return default
+            count = 0
+            for row in rows:
+                if not row:
+                    continue
+                if len(row) != len(header):
+                    return default
+                count += 1
+                if count == 10:
+                    break
+            return ";" if count else default
+        except csv.Error:
+            return default
+
+    @classmethod
+    def _preamble_rows(cls, source: FileSource, delimiter: str | None = None) -> int:
         """How many leading comment lines precede the header row.
 
         A ``#`` line is a comment only when it has fewer delimiters than the
         first nonempty non-``#`` row. Headers like ``#,name,age`` and
         ``#chrom,start,end`` match the row shape and are kept.
         """
-        delim = cls._delimiter()
+        delim = delimiter or cls._delimiter()
         hashes: list[int] = []
         in_preamble = True
         ref: int | None = None
